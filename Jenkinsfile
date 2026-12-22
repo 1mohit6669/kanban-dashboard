@@ -1,76 +1,46 @@
+```groovy
 pipeline {
     agent any
 
     environment {
-        DOCKERHUB_REPO = 'mohit2398/kanban-dashboard'
-        APP_SERVER = 'ubuntu@10.0.1.148'
+        DOCKER_IMAGE = "mohit2398/kanban-dashboard"
+        APP_SERVER = "10.0.1.148"
+        CONTAINER_NAME = "kanban-dashboard"
+        APP_PORT = "8081"
     }
 
     stages {
 
         stage('Checkout') {
             steps {
-                echo 'GitHub code is available'
+                checkout scm
             }
         }
 
         stage('Build Docker Image') {
             steps {
-                script {
-                    env.GIT_SHA = sh(
-                        script: 'git rev-parse --short=7 HEAD',
-                        returnStdout: true
-                    ).trim()
-
-                    env.IMAGE_TAG = "build-${BUILD_NUMBER}"
-
-                    sh """
-                        docker build \
-                        -t ${DOCKERHUB_REPO}:${IMAGE_TAG} \
-                        -t ${DOCKERHUB_REPO}:${GIT_SHA} .
-                    """
-
-                    echo "Docker image built successfully"
-                    echo "Build Tag: ${IMAGE_TAG}"
-                    echo "Git SHA: ${GIT_SHA}"
-                }
+                sh '''
+                    docker build -t ${DOCKER_IMAGE}:build-${BUILD_NUMBER} .
+                '''
             }
         }
 
-        stage('Verify Docker Image') {
+        stage('Docker Hub Login & Push') {
             steps {
-                sh 'docker images'
-            }
-        }
-
-        stage('Push to Docker Hub') {
-            steps {
-                withCredentials([usernamePassword(
-                    credentialsId: 'docker_hub',
-                    usernameVariable: 'DOCKER_USER',
-                    passwordVariable: 'DOCKER_PASS'
-                )]) {
-
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'docker_hub',
+                        usernameVariable: 'DOCKER_USER',
+                        passwordVariable: 'DOCKER_PASS'
+                    )
+                ]) {
                     sh '''
                         echo "$DOCKER_PASS" | docker login \
                         -u "$DOCKER_USER" --password-stdin
 
-                        docker push "$DOCKERHUB_REPO:$IMAGE_TAG"
-
-                        docker push "$DOCKERHUB_REPO:$GIT_SHA"
+                        docker push ${DOCKER_IMAGE}:build-${BUILD_NUMBER}
 
                         docker logout
-                    '''
-                }
-            }
-        }
-
-        stage('Test Application EC2 Connection') {
-            steps {
-                sshagent(credentials: ['app-server-ssh']) {
-                    sh '''
-                        ssh -o StrictHostKeyChecking=no $APP_SERVER \
-                        "hostname && sudo docker --version"
                     '''
                 }
             }
@@ -80,26 +50,65 @@ pipeline {
             steps {
                 sshagent(credentials: ['app-server-ssh']) {
 
-                    sh '''
-                        ssh -o StrictHostKeyChecking=no $APP_SERVER "
-                            sudo docker pull $DOCKERHUB_REPO:$IMAGE_TAG
+                    withCredentials([
+                        usernamePassword(
+                            credentialsId: 'docker_hub',
+                            usernameVariable: 'DOCKER_USER',
+                            passwordVariable: 'DOCKER_PASS'
+                        )
+                    ]) {
+                        sh '''
+                            set -e
 
-                            sudo docker rm -f kanban-dashboard || true
+                            ssh -o StrictHostKeyChecking=no ubuntu@${APP_SERVER} "
+                                echo '${DOCKER_PASS}' | sudo docker login \
+                                -u '${DOCKER_USER}' --password-stdin
 
-                            sudo docker run -d \
-                            --name kanban-dashboard \
-                            --restart unless-stopped \
-                            -p 8081:8080 \
-                            $DOCKERHUB_REPO:$IMAGE_TAG
+                                sudo docker pull ${DOCKER_IMAGE}:build-${BUILD_NUMBER}
 
-                            sleep 10
+                                sudo docker rm -f ${CONTAINER_NAME} || true
 
-                            sudo docker ps
-                        "
-                    '''
+                                sudo docker run -d \
+                                --name ${CONTAINER_NAME} \
+                                --restart unless-stopped \
+                                -p ${APP_PORT}:8080 \
+                                ${DOCKER_IMAGE}:build-${BUILD_NUMBER}
+
+                                sudo docker logout
+                            "
+                        '''
+                    }
                 }
             }
         }
 
+        stage('Application Health Check') {
+            steps {
+                sh '''
+                    set -e
+
+                    echo "Checking application health..."
+
+                    curl -f --retry 10 \
+                    --retry-delay 3 \
+                    --retry-connrefused \
+                    http://${APP_SERVER}:${APP_PORT}/
+
+                    echo "Application is running successfully!"
+                '''
+            }
+        }
+    }
+
+    post {
+        success {
+            echo 'CI/CD Pipeline completed successfully!'
+            echo 'Application deployment successful.'
+        }
+
+        failure {
+            echo 'Pipeline failed! Check Console Output.'
+        }
     }
 }
+```
