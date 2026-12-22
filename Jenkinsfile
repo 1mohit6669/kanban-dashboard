@@ -89,7 +89,7 @@ pipeline {
                             sudo docker run -d \
                             --name kanban-dashboard \
                             --restart unless-stopped \
-                            -p 80:8080 \
+                            -p 8081:8080 \
                             $DOCKERHUB_REPO:$IMAGE_TAG
 
                             sleep 10
