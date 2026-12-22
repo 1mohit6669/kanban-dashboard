@@ -3,8 +3,8 @@ pipeline {
 
     environment {
         DOCKER_IMAGE = "mohit2398/kanban-dashboard"
-        APP_SERVER = "10.0.1.148"
         CONTAINER_NAME = "kanban-dashboard"
+        APP_SERVER = "ubuntu@10.0.1.148"
         APP_PORT = "8081"
     }
 
@@ -13,6 +13,7 @@ pipeline {
         stage('Checkout') {
             steps {
                 checkout scm
+                echo 'GitHub code checkout successful'
             }
         }
 
@@ -24,11 +25,11 @@ pipeline {
             }
         }
 
-        stage('Docker Hub Login & Push') {
+        stage('Docker Hub Login') {
             steps {
                 withCredentials([
                     usernamePassword(
-                        credentialsId: 'docker_hub',
+                        credentialsId: 'dockerhub-credentials',
                         usernameVariable: 'DOCKER_USER',
                         passwordVariable: 'DOCKER_PASS'
                     )
@@ -36,68 +37,91 @@ pipeline {
                     sh '''
                         echo "$DOCKER_PASS" | docker login \
                         -u "$DOCKER_USER" --password-stdin
-
-                        docker push ${DOCKER_IMAGE}:build-${BUILD_NUMBER}
-
-                        docker logout
                     '''
                 }
             }
         }
 
-        stage('Deploy to Application EC2') {
+        stage('Push Docker Image') {
             steps {
-                sshagent(credentials: ['app-server-ssh']) {
+                sh '''
+                    docker push ${DOCKER_IMAGE}:build-${BUILD_NUMBER}
+                '''
+            }
+        }
 
-                    withCredentials([
-                        usernamePassword(
-                            credentialsId: 'docker_hub',
-                            usernameVariable: 'DOCKER_USER',
-                            passwordVariable: 'DOCKER_PASS'
-                        )
-                    ]) {
-                        sh '''
-                            set -e
+        stage('Deploy Application') {
+            steps {
+                sshagent(['app-server-ssh']) {
+                    sh '''
+                        ssh -o StrictHostKeyChecking=no ${APP_SERVER} "
+                            sudo docker pull ${DOCKER_IMAGE}:build-${BUILD_NUMBER}
 
-                            ssh -o StrictHostKeyChecking=no ubuntu@${APP_SERVER} "
-                                echo '${DOCKER_PASS}' | sudo docker login \
-                                -u '${DOCKER_USER}' --password-stdin
+                            sudo docker rm -f ${CONTAINER_NAME} || true
 
-                                sudo docker pull ${DOCKER_IMAGE}:build-${BUILD_NUMBER}
-
-                                sudo docker rm -f ${CONTAINER_NAME} || true
-
-                                sudo docker run -d \
-                                --name ${CONTAINER_NAME} \
-                                --restart unless-stopped \
-                                -p ${APP_PORT}:8080 \
-                                ${DOCKER_IMAGE}:build-${BUILD_NUMBER}
-
-                                sudo docker logout
-                            "
-                        '''
-                    }
+                            sudo docker run -d \
+                            --name ${CONTAINER_NAME} \
+                            --restart unless-stopped \
+                            -p ${APP_PORT}:8080 \
+                            ${DOCKER_IMAGE}:build-${BUILD_NUMBER}
+                        "
+                    '''
                 }
             }
         }
 
-        stage('Application Health Check') {
+        stage('Health Check & Validation') {
             steps {
-                sshagent(credentials: ['app-server-ssh']) {
-
+                sshagent(['app-server-ssh']) {
                     sh '''
-                        set -e
+                        ssh -o StrictHostKeyChecking=no ${APP_SERVER} "
+                            echo 'Checking container status...'
 
-                        echo "Checking application on Application EC2..."
+                            RUNNING=\\$(sudo docker inspect \
+                            -f '{{.State.Running}}' ${CONTAINER_NAME})
 
-                        ssh -o StrictHostKeyChecking=no ubuntu@${APP_SERVER} "
-                            curl -f --retry 10 \
-                            --retry-delay 3 \
+                            if [ \\"\\$RUNNING\\" != 'true' ]; then
+                                echo 'ERROR: Container is not running'
+                                exit 1
+                            fi
+
+                            echo 'Container is running'
+
+                            echo 'Waiting for Docker health check...'
+
+                            for i in \\$(seq 1 20); do
+                                HEALTH=\\$(sudo docker inspect \
+                                -f '{{.State.Health.Status}}' ${CONTAINER_NAME})
+
+                                if [ \\"\\$HEALTH\\" = 'healthy' ]; then
+                                    break
+                                fi
+
+                                if [ \\"\\$HEALTH\\" = 'unhealthy' ]; then
+                                    echo 'ERROR: Container is unhealthy'
+                                    exit 1
+                                fi
+
+                                sleep 3
+                            done
+
+                            if [ \\"\\$HEALTH\\" != 'healthy' ]; then
+                                echo 'ERROR: Health check timeout'
+                                exit 1
+                            fi
+
+                            echo 'Docker HEALTHCHECK PASSED'
+
+                            echo 'Testing application HTTP response...'
+
+                            curl -f --retry 5 --retry-delay 3 \
                             --retry-connrefused \
                             http://localhost:${APP_PORT}/
-                        "
 
-                        echo "Application Health Check SUCCESS!"
+                            echo 'APPLICATION HTTP CHECK PASSED'
+
+                            echo 'ALL VALIDATION CHECKS PASSED'
+                        "
                     '''
                 }
             }
@@ -106,11 +130,11 @@ pipeline {
 
     post {
         success {
-            echo 'CI/CD Pipeline completed successfully!'
+            echo 'SUCCESS: Deployment and all health checks passed!'
         }
 
         failure {
-            echo 'Pipeline failed! Check Console Output.'
+            echo 'FAILED: Deployment or health validation failed!'
         }
     }
 }
