@@ -83,18 +83,23 @@ pipeline {
 
         stage('Application Health Check') {
             steps {
-                sh '''
-                    set -e
+                sshagent(credentials: ['app-server-ssh']) {
 
-                    echo "Checking application health..."
+                    sh '''
+                        set -e
 
-                    curl -f --retry 10 \
-                    --retry-delay 3 \
-                    --retry-connrefused \
-                    http://${APP_SERVER}:${APP_PORT}/
+                        echo "Checking application on Application EC2..."
 
-                    echo "Application is running successfully!"
-                '''
+                        ssh -o StrictHostKeyChecking=no ubuntu@${APP_SERVER} "
+                            curl -f --retry 10 \
+                            --retry-delay 3 \
+                            --retry-connrefused \
+                            http://localhost:${APP_PORT}/
+                        "
+
+                        echo "Application Health Check SUCCESS!"
+                    '''
+                }
             }
         }
     }
@@ -102,7 +107,6 @@ pipeline {
     post {
         success {
             echo 'CI/CD Pipeline completed successfully!'
-            echo 'Application deployment successful.'
         }
 
         failure {
