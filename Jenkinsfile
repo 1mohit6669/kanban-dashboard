@@ -41,7 +41,7 @@ pipeline {
         stage('Push to Docker Hub') {
             steps {
                 withCredentials([usernamePassword(
-                    credentialsId: 'dockerhub-credentials',
+                    credentialsId: 'docker_hub',
                     usernameVariable: 'DOCKER_USER',
                     passwordVariable: 'DOCKER_PASS'
                 )]) {
@@ -60,7 +60,7 @@ pipeline {
 
         stage('Test Application EC2 Connection') {
             steps {
-                sshagent(credentials: ['app-ec2-ssh-key']) {
+                sshagent(credentials: ['app-server-ssh']) {
                     sh '''
                         ssh -o StrictHostKeyChecking=no ubuntu@10.0.1.148 \
                         "hostname && sudo docker --version"
